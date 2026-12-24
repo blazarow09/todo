@@ -61,7 +61,6 @@ function sanitizeImportedChecklist(items: unknown[]): ChecklistItem[] {
 }
 
 const THEME_KEY = "todo_theme";
-const SELECTED_FOLDER_KEY = "todo_selected_folder";
 const ALWAYS_ON_TOP_KEY = "todo_always_on_top";
 
 // Wrapper component to handle Auth
@@ -73,6 +72,8 @@ function AppContent() {
   const {
     todos,
     loading: todosLoading,
+    error: todosError,
+    retry: retryTodos,
     addTodo: firestoreAddTodo,
     updateTodo: firestoreUpdateTodo,
     deleteTodo: firestoreDeleteTodo
@@ -81,10 +82,18 @@ function AppContent() {
   const {
     folders,
     loading: foldersLoading,
+    error: foldersError,
+    retry: retryFolders,
     addFolder: firestoreAddFolder,
     updateFolder: firestoreUpdateFolder,
     deleteFolder: firestoreDeleteFolder
   } = useFirestoreFolders(user?.uid);
+
+  const loadError = todosError ?? foldersError;
+  const retryLoad = () => {
+    if (todosError) retryTodos();
+    if (foldersError) retryFolders();
+  };
 
   const { trackAction, undo, redo, canUndo, canRedo } = useFirestoreUndoRedo(user?.uid);
 
@@ -95,6 +104,9 @@ function AppContent() {
 
       // Wait for Firestore to finish loading
       if (todosLoading || foldersLoading) return;
+
+      // After a failed load the lists look empty, and migrating would duplicate cloud data
+      if (loadError) return;
 
       // Load local data to check if there's anything to migrate
       const localTodos = await window.electronAPI.loadTodos();
@@ -132,7 +144,7 @@ function AppContent() {
     };
 
     migrateData();
-  }, [user, todosLoading, foldersLoading, todos.length, folders.length]);
+  }, [user, todosLoading, foldersLoading, loadError, todos.length, folders.length]);
 
 
   // ... (Rest of state from original App) ...
@@ -180,7 +192,6 @@ function AppContent() {
   const [searchFocused, setSearchFocused] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
-  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(() => localStorage.getItem(SELECTED_FOLDER_KEY));
   const [showFolderPopup, setShowFolderPopup] = useState(false);
   const [showTodoModal, setShowTodoModal] = useState(false);
   const [editingTodo, setEditingTodo] = useState<Todo | null>(null);
@@ -336,13 +347,6 @@ function AppContent() {
   }, [theme]);
 
   // Save selected folder
-  useEffect(() => {
-    if (selectedFolderId) {
-      localStorage.setItem(SELECTED_FOLDER_KEY, selectedFolderId);
-    } else {
-      localStorage.removeItem(SELECTED_FOLDER_KEY);
-    }
-  }, [selectedFolderId]);
 
   // Schedule notifications with debounce to avoid rescheduling on every change
   useEffect(() => {
@@ -365,8 +369,7 @@ function AppContent() {
 
   // --- Handlers (Adapted for Firestore) ---
 
-  const addTodo = useCallback(async (folderIdOverride?: string | null) => {
-    const folderToUse = folderIdOverride !== undefined ? folderIdOverride : (folderIdOverride === null ? null : selectedFolderId);
+  const addTodo = useCallback(async () => {
     if (!input.trim()) return;
 
     setPendingFirebaseOps(prev => prev + 1);
@@ -377,7 +380,7 @@ function AppContent() {
           text: input.trim(),
           priority,
           label: label.trim(),
-          folderId: folderToUse,
+          folderId: targetFolderId,
           ...(dueDate && { dueDate }),
           ...(attachments.length > 0 && { attachments: sanitizeAttachmentsForFirestore(attachments) }),
           // Always written so removing every item clears the stored checklist
@@ -395,7 +398,7 @@ function AppContent() {
       } else {
         // Create
         // Calculate order: get max order in folder + 1, or 0 if folder is empty
-        const folderTodos = folderToUse ? todos.filter(t => t.folderId === folderToUse && !t.isArchived) : [];
+        const folderTodos = targetFolderId ? todos.filter(t => t.folderId === targetFolderId && !t.isArchived) : [];
         const maxOrder = folderTodos.length > 0
           ? Math.max(...folderTodos.map(t => t.order !== undefined ? t.order : -1), -1)
           : -1;
@@ -406,7 +409,7 @@ function AppContent() {
           done: false,
           priority,
           label: label.trim(),
-          folderId: folderToUse,
+          folderId: targetFolderId,
           order: newOrder,
           ...(dueDate && { dueDate }),
           ...(attachments.length > 0 && { attachments: sanitizeAttachmentsForFirestore(attachments) }),
@@ -437,7 +440,7 @@ function AppContent() {
     } finally {
       setPendingFirebaseOps(prev => Math.max(0, prev - 1));
     }
-  }, [input, priority, label, dueDate, attachments, checklist, selectedFolderId, editingTodo, notificationEnabled, notificationType, notificationDuration, firestoreAddTodo, firestoreUpdateTodo, trackAction, todos]);
+  }, [input, priority, label, dueDate, attachments, checklist, targetFolderId, editingTodo, notificationEnabled, notificationType, notificationDuration, firestoreAddTodo, firestoreUpdateTodo, trackAction, todos]);
 
   const updateTodo = useCallback(async (id: number, updates: Partial<Todo>) => {
     setPendingFirebaseOps(prev => prev + 1);
@@ -1145,6 +1148,19 @@ function AppContent() {
     });
   };
 
+  const unfiledTodos = filterTodos(todos.filter(todo => !todo.folderId));
+  const renderTodo = (todo: Todo) => (
+    <TodoItem
+      todo={todo}
+      onToggle={toggleTodo}
+      onUpdate={updateTodo}
+      onToggleChecklistCollapse={toggleChecklistCollapse}
+      onDelete={archiveTodo}
+      onEdit={handleEditTodo}
+      searchQuery={searchQuery}
+    />
+  );
+
   const hasBackground = backgroundImage || backgroundColor;
 
 
@@ -1204,6 +1220,22 @@ function AppContent() {
       {isMigrating && (
         <div className="migration-banner">
           Migrating your local data to cloud...
+        </div>
+      )}
+
+      {loadError && (
+        <div className="load-error-banner" role="alert">
+          <Icon icon="mdi:alert-circle-outline" width="20" height="20" />
+          <div className="load-error-text">
+            <strong>Couldn't load your tasks</strong>
+            <span>
+              {loadError.code === 'permission-denied'
+                ? "The database refused access for this account."
+                : "Something went wrong while reading from the database."}
+              {" "}<code>{loadError.code}</code>
+            </span>
+          </div>
+          <button className="btn load-error-retry" onClick={retryLoad}>Try again</button>
         </div>
       )}
 
@@ -1323,7 +1355,6 @@ function AppContent() {
           className="btn fab-add-todo"
           onClick={() => {
             setTargetFolderId(null);
-            setSelectedFolderId(null);
             setEditingTodo(null);
             setInput("");
             setLabel("");
@@ -1369,7 +1400,7 @@ function AppContent() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
-                      addTodo(targetFolderId);
+                      addTodo();
                     } else if (e.key === 'Escape') {
                       handleCloseModal();
                     }
@@ -1410,16 +1441,12 @@ function AppContent() {
                 <div className="input-option-group folder-group">
                   <label className="input-option-label">Folder</label>
                   <CustomSelect
-                    value={targetFolderId || selectedFolderId || ''}
-                    options={folders.map(f => ({
-                      value: f.id,
-                      label: f.name
-                    }))}
-                    onChange={(val) => {
-                      setTargetFolderId(val);
-                      setSelectedFolderId(val);
-                    }}
-                    placeholder="Folder"
+                    value={targetFolderId ?? ''}
+                    options={[
+                      { value: '', label: 'Unfiled' },
+                      ...folders.map(folder => ({ value: folder.id, label: folder.name }))
+                    ]}
+                    onChange={(val) => setTargetFolderId(val || null)}
                     className="folder-select"
                   />
                 </div>
@@ -1542,7 +1569,7 @@ function AppContent() {
                 </button>
                 <button
                   className="btn todo-modal-create"
-                  onClick={() => addTodo(targetFolderId)}
+                  onClick={addTodo}
                   disabled={!input.trim()}
                 >
                   {editingTodo ? 'Save' : 'Create'}
@@ -1556,7 +1583,17 @@ function AppContent() {
       <div className="workspace">
       <DragDropContext onDragEnd={handleDragEnd}>
         <div className="folders-section" ref={foldersSectionRef}>
-          {sortedFolders.length === 0 ? (
+          {unfiledTodos.length > 0 && (
+            <section className="unfiled-tasks" aria-label="Unfiled">
+              <h2 className="folder-header"><span className="folder-name">Unfiled</span></h2>
+              <div className="folder-content">
+                <ul className="todo-list">
+                  {unfiledTodos.map(todo => <li key={todo.id}>{renderTodo(todo)}</li>)}
+                </ul>
+              </div>
+            </section>
+          )}
+          {sortedFolders.length === 0 ? !loadError && (
             <div className="empty-folders-screen">
               <div className="empty-folders-content">
                 <div className="empty-folders-icon">
@@ -1601,15 +1638,7 @@ function AppContent() {
                                           <Draggable key={todo.id} draggableId={String(todo.id)} index={idx}>
                                             {(provided: DraggableProvided) => (
                                               <li ref={provided.innerRef} {...provided.draggableProps} {...provided.dragHandleProps}>
-                                                <TodoItem
-                                                  todo={todo}
-                                                  onToggle={toggleTodo}
-                                                  onUpdate={updateTodo}
-                                                  onToggleChecklistCollapse={toggleChecklistCollapse}
-                                                  onDelete={archiveTodo}
-                                                  onEdit={handleEditTodo}
-                                                  searchQuery={searchQuery}
-                                                />
+                                                {renderTodo(todo)}
                                               </li>
                                             )}
                                           </Draggable>

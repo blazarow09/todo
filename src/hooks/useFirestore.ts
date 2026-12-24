@@ -8,7 +8,8 @@ import {
   deleteDoc, 
   doc, 
   serverTimestamp, 
-  orderBy
+  orderBy,
+  FirestoreError
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Todo, Folder, Attachment } from '../types';
@@ -28,12 +29,17 @@ function sanitizeAttachments(attachments: Attachment[]): Record<string, unknown>
 
 export function useFirestoreTodos(userId: string | undefined) {
   const [todos, setTodos] = useState<Todo[]>([]);
-  const [loading, setLoading] = useState(true);
+  // User whose data has arrived or failed; until it matches, the empty list means "not loaded yet"
+  const [settledFor, setSettledFor] = useState<string>();
+  const loading = userId !== undefined && settledFor !== userId;
+  const [error, setError] = useState<FirestoreError | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    setError(null);
+    setSettledFor(undefined);
     if (!userId) {
       setTodos([]);
-      setLoading(false);
       return;
     }
 
@@ -48,14 +54,15 @@ export function useFirestoreTodos(userId: string | undefined) {
         ...doc.data()
       })) as unknown as Todo[];
       setTodos(newTodos);
-      setLoading(false);
+      setSettledFor(userId);
     }, (error) => {
       console.error("Error fetching todos:", error);
-      setLoading(false);
+      setError(error);
+      setSettledFor(userId);
     });
 
     return () => unsubscribe();
-  }, [userId]);
+  }, [userId, attempt]);
 
   const addTodo = async (todo: Omit<Todo, 'id'>) => {
     if (!userId) return;
@@ -81,17 +88,25 @@ export function useFirestoreTodos(userId: string | undefined) {
     await deleteDoc(doc(db, 'users', userId, 'todos', id));
   };
 
-  return { todos, loading, addTodo, updateTodo, deleteTodo };
+  // A failed listener never recovers by itself, so retrying means subscribing again
+  const retry = () => setAttempt(n => n + 1);
+
+  return { todos, loading, error, retry, addTodo, updateTodo, deleteTodo };
 }
 
 export function useFirestoreFolders(userId: string | undefined) {
   const [folders, setFolders] = useState<Folder[]>([]);
-  const [loading, setLoading] = useState(true);
+  // User whose data has arrived or failed; until it matches, the empty list means "not loaded yet"
+  const [settledFor, setSettledFor] = useState<string>();
+  const loading = userId !== undefined && settledFor !== userId;
+  const [error, setError] = useState<FirestoreError | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    setError(null);
+    setSettledFor(undefined);
     if (!userId) {
       setFolders([]);
-      setLoading(false);
       return;
     }
 
@@ -103,14 +118,15 @@ export function useFirestoreFolders(userId: string | undefined) {
         ...doc.data()
       })) as unknown as Folder[];
       setFolders(newFolders);
-      setLoading(false);
+      setSettledFor(userId);
     }, (error) => {
       console.error("Error fetching folders:", error);
-      setLoading(false);
+      setError(error);
+      setSettledFor(userId);
     });
 
     return () => unsubscribe();
-  }, [userId]);
+  }, [userId, attempt]);
 
   const addFolder = async (folder: Omit<Folder, 'id'>) => {
     if (!userId) return;
@@ -128,5 +144,8 @@ export function useFirestoreFolders(userId: string | undefined) {
     await deleteDoc(doc(db, 'users', userId, 'folders', id));
   };
 
-  return { folders, loading, addFolder, updateFolder, deleteFolder };
+  // A failed listener never recovers by itself, so retrying means subscribing again
+  const retry = () => setAttempt(n => n + 1);
+
+  return { folders, loading, error, retry, addFolder, updateFolder, deleteFolder };
 }

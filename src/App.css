@@ -189,6 +189,43 @@ textarea {
     font-weight: 600;
 }
 
+.load-error-banner {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin: var(--s2) var(--s3) 0;
+    padding: var(--s2) var(--s3);
+    border-radius: var(--r-ctl);
+    background: var(--danger-surface);
+    color: var(--danger);
+    font-size: var(--fs-sm);
+}
+
+.load-error-banner > svg {
+    flex: none;
+}
+
+.load-error-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.load-error-text code {
+    font-family: var(--mono);
+    font-size: var(--fs-xs);
+}
+
+.load-error-retry {
+    flex: none;
+    border-color: var(--line);
+    background: var(--leaf);
+    color: var(--ink-2);
+}
+
 /* ---------- Titlebar ---------- */
 
 .titlebar {
@@ -322,6 +359,23 @@ textarea {
 
 .folder-draggable-wrapper {
     position: relative;
+}
+
+.unfiled-tasks {
+    --tab: var(--line);
+    --tab-ink: var(--ink);
+    margin-bottom: var(--s4);
+}
+
+.unfiled-tasks .folder-header {
+    margin: 0;
+    cursor: default;
+}
+
+.unfiled-tasks .folder-name {
+    margin: 0;
+    padding: 0 var(--s3);
+    border-radius: var(--r-ctl) var(--r-ctl) 0 0;
 }
 
 /* ---------- Empty state ---------- */
